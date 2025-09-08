@@ -118,17 +118,17 @@ pub struct Status {
     /// resource limit on the number of queued signals for this
     /// process (see the description of RLIMIT_SIGPENDING in
     /// getrlimit(2)).
-    pub sigq: (u64, u64),
+    pub sigq: Option<(u64, u64)>,
     /// Number of signals pending for thread (see pthreads(7) and signal(7)).
-    pub sigpnd: u64,
+    pub sigpnd: Option<u64>,
     /// Number of signals pending for process as a whole (see pthreads(7) and signal(7)).
-    pub shdpnd: u64,
+    pub shdpnd: Option<u64>,
     /// Masks indicating signals being blocked (see signal(7)).
-    pub sigblk: u64,
+    pub sigblk: Option<u64>,
     /// Masks indicating signals being ignored (see signal(7)).
-    pub sigign: u64,
+    pub sigign: Option<u64>,
     /// Masks indicating signals being caught (see signal(7)).
-    pub sigcgt: u64,
+    pub sigcgt: Option<u64>,
     /// Masks of capabilities enabled in inheritable sets (see capabilities(7)).
     pub capinh: u64,
     /// Masks of capabilities enabled in permitted sets (see capabilities(7)).
@@ -232,12 +232,12 @@ impl crate::FromBufRead for Status {
             vmswap: Status::parse_with_kb(map.remove("VmSwap"))?,
             hugetlbpages: Status::parse_with_kb(map.remove("HugetlbPages"))?,
             threads: from_str!(u64, &expect!(map.remove("Threads"))),
-            sigq: expect!(Status::parse_sigq(&expect!(map.remove("SigQ")))),
-            sigpnd: from_str!(u64, &expect!(map.remove("SigPnd")), 16),
-            shdpnd: from_str!(u64, &expect!(map.remove("ShdPnd")), 16),
-            sigblk: from_str!(u64, &expect!(map.remove("SigBlk")), 16),
-            sigign: from_str!(u64, &expect!(map.remove("SigIgn")), 16),
-            sigcgt: from_str!(u64, &expect!(map.remove("SigCgt")), 16),
+            sigq: map.remove("SigQ").map(|x| Status::parse_sigq(&x)).transpose()?,
+            sigpnd: map.remove("SigPnd").map(|x| Ok(from_str!(u64, &x, 16))).transpose()?,
+            shdpnd: map.remove("ShdPnd").map(|x| Ok(from_str!(u64, &x, 16))).transpose()?,
+            sigblk: map.remove("SigBlk").map(|x| Ok(from_str!(u64, &x, 16))).transpose()?,
+            sigign: map.remove("SigIgn").map(|x| Ok(from_str!(u64, &x, 16))).transpose()?,
+            sigcgt: map.remove("SigCgt").map(|x| Ok(from_str!(u64, &x, 16))).transpose()?,
             capinh: from_str!(u64, &expect!(map.remove("CapInh")), 16),
             capprm: from_str!(u64, &expect!(map.remove("CapPrm")), 16),
             capeff: from_str!(u64, &expect!(map.remove("CapEff")), 16),
@@ -336,5 +336,69 @@ impl Status {
             }
         }
         Ok(ret)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FromRead;
+
+    #[test]
+    fn test_status_parsing_gcr_output() -> crate::ProcResult<()> {
+        let input = b"Name: python3\nState: R (running)\nTgid: 8\nPid: 8\nPPid: 1\nTracerPid: 1\nUid: 0 0 0 0\nGid: 0 0 0 0\nFDSize: 512\nGroups:\nVmSize: 32136 kB\nVmRSS: 21832 kB\nVmData: 10960 kB\nThreads: 1\nCapInh: 0000000000000000\nCapPrm: 000001ffffffffff\nCapEff: 000001ffffffffff\nCapBnd: 000001ffffffffff\nSeccomp: 2\nMems_allowed: 1\nMems_allowed_list: 0\n";
+
+        let status = Status::from_read(&input[..])?;
+
+        assert_eq!(status.name, "python3");
+        assert_eq!(status.state, "R (running)");
+        assert_eq!(status.tgid, 8);
+        assert_eq!(status.pid, 8);
+        assert_eq!(status.ppid, 1);
+        assert_eq!(status.tracerpid, 1);
+
+        assert_eq!(status.ruid, 0);
+        assert_eq!(status.euid, 0);
+        assert_eq!(status.suid, 0);
+        assert_eq!(status.fuid, 0);
+        assert_eq!(status.rgid, 0);
+        assert_eq!(status.egid, 0);
+        assert_eq!(status.sgid, 0);
+        assert_eq!(status.fgid, 0);
+
+        assert_eq!(status.fdsize, 512);
+        assert!(status.groups.is_empty());
+
+        assert_eq!(status.vmsize, Some(32136));
+        assert_eq!(status.vmrss, Some(21832));
+        assert_eq!(status.vmdata, Some(10960));
+        assert_eq!(status.threads, 1);
+
+        assert_eq!(status.seccomp, Some(2));
+        assert_eq!(status.mems_allowed, Some(vec![1]));
+        assert_eq!(status.mems_allowed_list, Some(vec![(0, 0)]));
+
+        assert!(status.sigq.is_none());
+        assert!(status.sigpnd.is_none());
+        assert!(status.shdpnd.is_none());
+        assert!(status.sigblk.is_none());
+        assert!(status.sigign.is_none());
+        assert!(status.sigcgt.is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_parsing_dev_computer() -> crate::ProcResult<()> {
+        let input = b"Name:\tcat\nUmask:\t0002\nState:\tR (running)\nTgid:\t3322798\nNgid:\t0\nPid:\t3322798\nPPid:\t7879\nTracerPid:\t0\nUid:\t1001\t1001\t1001\t1001\nGid:\t1001\t1001\t1001\t1001\nFDSize:\t256\nGroups:\t4 24 27 30 46 109 122 135 138 999 1001 \nNStgid:\t3322798\nNSpid:\t3322798\nNSpgid:\t3322798\nNSsid:\t7879\nKthread:\t0\nVmPeak:\t    8436 kB\nVmSize:\t    8436 kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t    1760 kB\nVmRSS:\t    1760 kB\nRssAnon:\t       0 kB\nRssFile:\t    1760 kB\nRssShmem:\t       0 kB\nVmData:\t     360 kB\nVmStk:\t     136 kB\nVmExe:\t      20 kB\nVmLib:\t    1748 kB\nVmPTE:\t      56 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       0 kB\nCoreDumping:\t0\nTHP_enabled:\t1\nuntag_mask:\t0xffffffffffffffff\nThreads:\t1\nSigQ:\t0/254609\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed:\t3fffff\nCpus_allowed_list:\t0-21\nMems_allowed:\t00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000001\nMems_allowed_list:\t0\nvoluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t1\nx86_Thread_features:\t\nx86_Thread_features_locked:\t\n";
+
+        let status = Status::from_read(&input[..])?;
+
+        assert_eq!(status.name, "cat");
+        assert_eq!(status.pid, 3322798);
+        assert_eq!(status.ppid, 7879);
+        assert_eq!(status.threads, 1);
+        assert_eq!(status.sigq, Some((0, 254609)));
+        Ok(())
     }
 }
