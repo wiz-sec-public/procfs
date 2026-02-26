@@ -32,7 +32,9 @@ impl crate::FromBufRead for CpuInfo {
             if !line.is_empty() {
                 let mut s = line.split(':');
                 let key = expect!(s.next());
-                if !found_first && key.trim() == "processor" {
+                if !found_first
+                    && (key.trim() == "processor" || key.trim() == "cpu number")
+                {
                     found_first = true;
                 }
                 if !found_first {
@@ -45,12 +47,16 @@ impl crate::FromBufRead for CpuInfo {
                     map.get_or_insert(HashMap::new()).insert(key, value);
                 }
             } else if let Some(map) = map.take() {
-                list.push(map);
+                if !map.is_empty() {
+                    list.push(map);
+                }
                 found_first = false;
             }
         }
         if let Some(map) = map.take() {
-            list.push(map);
+            if !map.is_empty() {
+                list.push(map);
+            }
         }
 
         // find properties that are the same for all cpus
@@ -211,5 +217,77 @@ Model           : Raspberry Pi 3 Model B Plus Rev 1.3
         assert!(info.get("CPU variant").is_some());
         assert!(info.get("CPU part").is_some());
         assert!(info.get("CPU revision").is_some());
+    }
+
+    #[test]
+    fn test_cpuinfo_s390x() {
+        // s390x has a different /proc/cpuinfo format: per-CPU blocks start
+        // with "cpu number" instead of "processor", and "processor N:" lines
+        // appear in the summary section with a different format.
+        let data = r#"vendor_id       : IBM/S390
+# processors    : 4
+bogomips per cpu: 1167.00
+max thread id   : 0
+features	: esan3 zarch stfle msa ldisp eimm dfp edat etf3eh highgprs te vx vxd vxe gs vxe2 vxp sort dflt sie
+processor 0: version = FF,  identification = 07DE38,  machine = 8562
+processor 1: version = FF,  identification = 07DE38,  machine = 8562
+processor 2: version = FF,  identification = 07DE38,  machine = 8562
+processor 3: version = FF,  identification = 07DE38,  machine = 8562
+
+cpu number      : 0
+physical id     : 0
+core id         : 0
+book id         : 0
+drawer id       : 0
+dedicated       : 0
+address         : 0
+siblings        : 1
+cpu cores       : 1
+
+cpu number      : 1
+physical id     : 1
+core id         : 1
+book id         : 1
+drawer id       : 1
+dedicated       : 0
+address         : 1
+siblings        : 1
+cpu cores       : 1
+
+cpu number      : 2
+physical id     : 2
+core id         : 2
+book id         : 2
+drawer id       : 2
+dedicated       : 0
+address         : 2
+siblings        : 1
+cpu cores       : 1
+
+cpu number      : 3
+physical id     : 3
+core id         : 3
+book id         : 3
+drawer id       : 3
+dedicated       : 0
+address         : 3
+siblings        : 1
+cpu cores       : 1
+"#;
+
+        let r = std::io::Cursor::new(data.as_bytes());
+
+        use crate::FromRead;
+
+        let info = CpuInfo::from_read(r).unwrap();
+        assert_eq!(info.num_cores(), 4);
+        assert_eq!(
+            info.get_field(0, "cpu number"),
+            Some("0")
+        );
+        assert_eq!(
+            info.get_field(2, "address"),
+            Some("2")
+        );
     }
 }
