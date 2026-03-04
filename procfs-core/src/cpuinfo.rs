@@ -28,6 +28,12 @@ impl crate::FromBufRead for CpuInfo {
         // the first line of a cpu block must start with "processor"
         let mut found_first = false;
 
+        // Collect header lines (before any per-CPU block) so we can fall back
+        // to them on architectures like s390x where /proc/cpuinfo may lack
+        // per-CPU "cpu number" sections entirely (e.g. single-CPU QEMU VMs).
+        let mut header = HashMap::new();
+        let mut s390x_cpu_count: usize = 0;
+
         for line in r.lines().flatten() {
             if !line.is_empty() {
                 let mut s = line.split(':');
@@ -38,6 +44,15 @@ impl crate::FromBufRead for CpuInfo {
                     found_first = true;
                 }
                 if !found_first {
+                    if let Some(value) = s.next() {
+                        let trimmed_key = key.trim();
+                        header.insert(trimmed_key.to_owned(), value.trim().to_owned());
+                        // On s390x, "processor N: ..." lines appear in the
+                        // header. Count them to know how many CPUs exist.
+                        if trimmed_key.starts_with("processor ") {
+                            s390x_cpu_count += 1;
+                        }
+                    }
                     continue;
                 }
                 if let Some(value) = s.next() {
@@ -56,6 +71,22 @@ impl crate::FromBufRead for CpuInfo {
         if let Some(map) = map.take() {
             if !map.is_empty() {
                 list.push(map);
+            }
+        }
+
+        // On s390x, /proc/cpuinfo may contain only a header section with
+        // "processor N:" lines but no per-CPU "cpu number" blocks.
+        // Synthesize CPU entries from the header so callers like num_cores()
+        // return the correct count.
+        if list.is_empty() && !header.is_empty() {
+            let cpu_count = s390x_cpu_count.max(1);
+            for i in 0..cpu_count {
+                let mut cpu_map = header.clone();
+                cpu_map.insert("cpu number".to_owned(), i.to_string());
+                // Remove s390x "processor N" keys — they are per-line summary
+                // entries, not per-CPU fields.
+                cpu_map.retain(|k, _| !k.starts_with("processor "));
+                list.push(cpu_map);
             }
         }
 
@@ -289,5 +320,51 @@ cpu cores       : 1
             info.get_field(2, "address"),
             Some("2")
         );
+    }
+
+    #[test]
+    fn test_cpuinfo_s390x_single_cpu_no_per_cpu_blocks() {
+        // On s390x QEMU VMs with a single CPU, /proc/cpuinfo may have no
+        // per-CPU "cpu number" blocks at all — just a header with a single
+        // "processor 0:" line.
+        let data = r#"vendor_id       : IBM/S390
+# processors    : 1
+bogomips per cpu: 13370.00
+max thread id   : 0
+features	: esan3 zarch stfle msa ldisp eimm etf3eh highgprs vx vxd vxe2
+facilities      : 0 1 2 3 4 7 9 16 17 18 19 21 22 24 25 27 30 31 32 33 34 35 37 40 41 45 49 51 52 53 57
+processor 0: version = 00,  identification = 000000,  machine = 8561
+"#;
+
+        let r = std::io::Cursor::new(data.as_bytes());
+
+        use crate::FromRead;
+
+        let info = CpuInfo::from_read(r).unwrap();
+        assert_eq!(info.num_cores(), 1);
+        assert_eq!(info.get_field(0, "cpu number"), Some("0"));
+        assert_eq!(info.get_field(0, "vendor_id"), Some("IBM/S390"));
+    }
+
+    #[test]
+    fn test_cpuinfo_s390x_multi_cpu_no_per_cpu_blocks() {
+        // s390x with multiple CPUs but no "cpu number" blocks.
+        let data = r#"vendor_id       : IBM/S390
+# processors    : 2
+bogomips per cpu: 13370.00
+max thread id   : 0
+features	: esan3 zarch stfle msa ldisp eimm etf3eh highgprs vx vxd vxe2
+processor 0: version = 00,  identification = 000000,  machine = 8561
+processor 1: version = 00,  identification = 000001,  machine = 8561
+"#;
+
+        let r = std::io::Cursor::new(data.as_bytes());
+
+        use crate::FromRead;
+
+        let info = CpuInfo::from_read(r).unwrap();
+        assert_eq!(info.num_cores(), 2);
+        assert_eq!(info.get_field(0, "cpu number"), Some("0"));
+        assert_eq!(info.get_field(1, "cpu number"), Some("1"));
     }
 }
