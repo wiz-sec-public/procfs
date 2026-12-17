@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 #[non_exhaustive]
 pub struct Status {
     /// Command run by this process.
+    ///
+    /// Invalid UTF-8 is replaced with U+FFFD.
     pub name: String,
     /// Process umask, expressed in octal with a leading zero; see umask(2).  (Since Linux 4.7.)
     pub umask: Option<u32>,
@@ -180,11 +182,14 @@ impl crate::FromBufRead for Status {
     fn from_buf_read<R: BufRead>(reader: R) -> ProcResult<Self> {
         let mut map = HashMap::new();
 
-        for line in reader.lines() {
+        // The Name line is the task's comm, which need not be valid UTF-8: a task can set it to
+        // any bytes, and the kernel cuts it at 15 bytes, also inside a UTF-8 sequence.
+        for line in reader.split(b'\n') {
             let line = line?;
             if line.is_empty() {
                 continue;
             }
+            let line = String::from_utf8_lossy(&line);
             let mut s = line.split(':');
             let field = expect!(s.next());
             let value = expect!(s.next()).trim();
@@ -399,6 +404,27 @@ mod tests {
         assert_eq!(status.ppid, 7879);
         assert_eq!(status.threads, 1);
         assert_eq!(status.sigq, Some((0, 254609)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_parsing_non_utf8_name() -> crate::ProcResult<()> {
+        let fields = b"\nState:\tS (sleeping)\nTgid:\t8\nPid:\t8\nPPid:\t1\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t64\nGroups:\t\nThreads:\t1\nCapInh:\t0\nCapPrm:\t0\nCapEff:\t0\n";
+        let cases: [(&[u8], &str); 2] = [
+            (b"bad\xff", "bad\u{FFFD}"),
+            // "\u{E1}" * 9 cut by the kernel at 15 bytes, inside the 8th character.
+            (
+                b"\xc3\xa1\xc3\xa1\xc3\xa1\xc3\xa1\xc3\xa1\xc3\xa1\xc3\xa1\xc3",
+                "\u{E1}\u{E1}\u{E1}\u{E1}\u{E1}\u{E1}\u{E1}\u{FFFD}",
+            ),
+        ];
+        for (name, expected) in cases {
+            let input = [b"Name:\t", name, fields].concat();
+            let status = Status::from_read(&input[..])?;
+            assert_eq!(status.name, expected);
+            assert_eq!(status.pid, 8);
+            assert_eq!(status.ppid, 1);
+        }
         Ok(())
     }
 }

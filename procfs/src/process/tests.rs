@@ -247,6 +247,38 @@ fn test_proc_alive() {
 }
 
 #[test]
+fn test_parse_cmdline() {
+    assert_eq!(parse_cmdline(b"a\0b c\0"), ["a", "b c"]);
+    assert_eq!(parse_cmdline(b"a\0b\xff\0\0c"), ["a", "b\u{FFFD}", "c"]);
+    assert!(parse_cmdline(b"").is_empty());
+}
+
+#[test]
+fn test_proc_cmdline_non_utf8() {
+    use std::io::BufRead;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new("sh")
+        .arg0(OsStr::from_bytes(b"s\xffh"))
+        .args(["-c", "echo; read _"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // spawn() can return before the kernel sets up the new argv, so wait for the shell to run.
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let cmdline = Process::new(child.id() as i32).unwrap().cmdline();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(cmdline.unwrap(), ["s\u{FFFD}h", "-c", "echo; read _"]);
+}
+
+#[test]
 fn test_proc_environ() {
     let myself = Process::myself().unwrap();
     let proc_environ = myself.environ().unwrap();

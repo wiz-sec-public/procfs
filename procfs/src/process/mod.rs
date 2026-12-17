@@ -262,16 +262,24 @@ impl Process {
     }
 }
 
+/// Splits the contents of a `cmdline` file into its arguments, skipping the empty ones.
+/// Arguments are any bytes, so invalid UTF-8 is replaced with U+FFFD.
+fn parse_cmdline(buf: &[u8]) -> Vec<String> {
+    buf.split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
+}
+
 impl Process {
     /// Returns the complete command line for the process, unless the process is a zombie.
+    ///
+    /// Empty arguments are skipped, and invalid UTF-8 is replaced with U+FFFD.
     pub fn cmdline(&self) -> ProcResult<Vec<String>> {
-        let mut buf = String::new();
+        let mut buf = Vec::new();
         let mut f = FileWrapper::open_at(&self.root, &self.fd, "cmdline")?;
-        f.read_to_string(&mut buf)?;
-        Ok(buf
-            .split('\0')
-            .filter_map(|s| if !s.is_empty() { Some(s.to_string()) } else { None })
-            .collect())
+        f.read_to_end(&mut buf)?;
+        Ok(parse_cmdline(&buf))
     }
 
     /// Returns the process ID for this process, if the process was created from an ID. Otherwise
