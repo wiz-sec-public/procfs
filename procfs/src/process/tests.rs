@@ -251,6 +251,16 @@ fn test_parse_cmdline() {
     assert_eq!(parse_cmdline(b"a\0b c\0"), ["a", "b c"]);
     assert_eq!(parse_cmdline(b"a\0b\xff\0\0c"), ["a", "b\u{FFFD}", "c"]);
     assert!(parse_cmdline(b"").is_empty());
+
+    assert_eq!(
+        parse_cmdline_os(b"a\0b\xff\0\0c"),
+        [
+            OsString::from("a"),
+            OsString::from_vec(b"b\xff".to_vec()),
+            OsString::from("c")
+        ]
+    );
+    assert!(parse_cmdline_os(b"").is_empty());
 }
 
 #[test]
@@ -272,10 +282,20 @@ fn test_proc_cmdline_non_utf8() {
     std::io::BufReader::new(child.stdout.as_mut().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let cmdline = Process::new(child.id() as i32).unwrap().cmdline();
+    let proc = Process::new(child.id() as i32).unwrap();
+    let cmdline = proc.cmdline();
+    let cmdline_os = proc.cmdline_os();
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(cmdline.unwrap(), ["s\u{FFFD}h", "-c", "echo; read _"]);
+    assert_eq!(
+        cmdline_os.unwrap(),
+        [
+            OsString::from_vec(b"s\xffh".to_vec()),
+            OsString::from("-c"),
+            OsString::from("echo; read _")
+        ]
+    );
 }
 
 #[test]

@@ -462,6 +462,24 @@ pub enum MMapPath {
     Other(String),
 }
 
+fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
 impl MMapPath {
     pub fn from(path: &str) -> ProcResult<MMapPath> {
         Ok(match path.trim() {
@@ -482,6 +500,30 @@ impl MMapPath {
             x => MMapPath::Path(PathBuf::from(x)),
         })
     }
+
+    pub fn from_bytes(path: &[u8]) -> ProcResult<MMapPath> {
+        if let Ok(s) = std::str::from_utf8(path) {
+            return Self::from(s);
+        }
+        let trimmed = trim_ascii_whitespace(path);
+        if trimmed.starts_with(b"[") && trimmed.ends_with(b"]") {
+            return Ok(MMapPath::Other(
+                String::from_utf8_lossy(&trimmed[1..trimmed.len() - 1]).into_owned(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            Ok(MMapPath::Path(PathBuf::from(OsString::from_vec(trimmed.to_vec()))))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(MMapPath::Path(PathBuf::from(
+                String::from_utf8_lossy(trimmed).into_owned(),
+            )))
+        }
+    }
 }
 
 /// Represents all entries in a `/proc/<pid>/maps` or `/proc/<pid>/smaps` file.
@@ -495,11 +537,11 @@ impl crate::FromBufRead for MemoryMaps {
     fn from_buf_read<R: BufRead>(mut reader: R) -> ProcResult<Self> {
         let mut memory_maps = Vec::with_capacity(10);
         let mut current_memory_map: Option<MemoryMap> = None;
-        let mut line = String::with_capacity(100);
+        let mut line = Vec::with_capacity(100);
 
         loop {
             line.clear();
-            match reader.read_line(&mut line) {
+            match reader.read_until(b'\n', &mut line) {
                 // End of file.
                 Ok(0) => break,
                 Ok(_) => {}
@@ -512,7 +554,8 @@ impl crate::FromBufRead for MemoryMaps {
 
             // Assumes all extension fields (in `/proc/<pid>/smaps`) start with a capital letter,
             // which seems to be the case.
-            if line.starts_with(|c: char| c.is_ascii_uppercase()) {
+            if line[0].is_ascii_uppercase() {
+                let line = String::from_utf8_lossy(&line);
                 match current_memory_map.as_mut() {
                     None => return Err(ProcError::Incomplete(None)),
                     Some(mm) => {
@@ -559,7 +602,7 @@ impl crate::FromBufRead for MemoryMaps {
                 if let Some(mm) = current_memory_map.take() {
                     memory_maps.push(mm);
                 }
-                current_memory_map = Some(MemoryMap::from_line(&line)?);
+                current_memory_map = Some(MemoryMap::from_bytes(&line)?);
             }
         }
         if let Some(mm) = current_memory_map.take() {
@@ -623,13 +666,13 @@ pub struct MemoryMap {
 }
 
 impl MemoryMap {
-    fn from_line(line: &str) -> ProcResult<MemoryMap> {
-        let mut s = line.splitn(6, ' ');
-        let address = expect!(s.next());
-        let perms = expect!(s.next());
-        let offset = expect!(s.next());
-        let dev = expect!(s.next());
-        let inode = expect!(s.next());
+    fn from_bytes(line: &[u8]) -> ProcResult<MemoryMap> {
+        let mut s = line.splitn(6, |&b| b == b' ');
+        let address = expect!(std::str::from_utf8(expect!(s.next())).ok());
+        let perms = expect!(std::str::from_utf8(expect!(s.next())).ok());
+        let offset = expect!(std::str::from_utf8(expect!(s.next())).ok());
+        let dev = expect!(std::str::from_utf8(expect!(s.next())).ok());
+        let inode = expect!(std::str::from_utf8(expect!(s.next())).ok());
         let path = expect!(s.next());
 
         Ok(MemoryMap {
@@ -638,7 +681,7 @@ impl MemoryMap {
             offset: from_str!(u64, offset, 16),
             dev: split_into_num(dev, ':', 16)?,
             inode: from_str!(u64, inode),
-            pathname: MMapPath::from(path)?,
+            pathname: MMapPath::from_bytes(path)?,
             extension: Default::default(),
         })
     }
@@ -719,6 +762,34 @@ pub enum FDTarget {
     Other(String, u64),
     /// Some unknown file descriptor type, with some extra data
     Unknown(String, String),
+}
+
+impl FDTarget {
+    /// Parses a symlink target from `/proc/<pid>/fd/<n>` from raw bytes,
+    /// preserving non-UTF-8 bytes in `FDTarget::Path` on Unix.
+    pub fn from_bytes(bytes: &[u8]) -> ProcResult<FDTarget> {
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            return Self::from_str(s);
+        }
+        if let Some(rest) = bytes.strip_prefix(b"/memfd:") {
+            return Ok(FDTarget::MemFD(String::from_utf8_lossy(rest).into_owned()));
+        }
+        if !bytes.starts_with(b"/") && bytes.contains(&b':') {
+            return Self::from_str(&String::from_utf8_lossy(bytes));
+        }
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            Ok(FDTarget::Path(PathBuf::from(OsString::from_vec(bytes.to_vec()))))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(FDTarget::Path(PathBuf::from(
+                String::from_utf8_lossy(bytes).into_owned(),
+            )))
+        }
+    }
 }
 
 impl FromStr for FDTarget {
@@ -848,5 +919,50 @@ mod tests {
         assert_eq!((P::READ | P::WRITE | P::PRIVATE).as_str(), "rw-p");
         assert_eq!((P::READ | P::EXECUTE | P::SHARED).as_str(), "r-xs");
         assert_eq!(P::NONE.as_str(), "----");
+    }
+
+    #[test]
+    fn parse_memory_maps_non_utf8_path() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"7f0000000000-7f0000001000 r-xp 00000000 08:01 1234 /tmp/\xff/libfoo.so\n");
+        raw.extend_from_slice(b"7f0000001000-7f0000002000 rw-p 00000000 00:00 0 [heap]\n");
+        raw.extend_from_slice(b"7f0000002000-7f0000003000 rw-p 00000000 00:00 0 \n");
+        raw.extend_from_slice(b"7f0000003000-7f0000004000 rw-p 00000000 00:00 0 [anon:\xff]\n");
+
+        let maps = MemoryMaps::from_read(&raw[..]).unwrap();
+        assert_eq!(maps.len(), 4);
+        assert_eq!(maps.0[0].address, (0x7f0000000000, 0x7f0000001000));
+        assert_eq!(maps.0[0].inode, 1234);
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            assert_eq!(
+                maps.0[0].pathname,
+                MMapPath::Path(PathBuf::from(OsString::from_vec(b"/tmp/\xff/libfoo.so".to_vec())))
+            );
+        }
+        assert_eq!(maps.0[1].pathname, MMapPath::Heap);
+        assert_eq!(maps.0[2].pathname, MMapPath::Anonymous);
+        assert_eq!(maps.0[3].pathname, MMapPath::Other("anon:\u{FFFD}".to_string()));
+    }
+
+    #[test]
+    fn parse_fd_target_non_utf8() {
+        let memfd = FDTarget::from_bytes(b"/memfd:bad\xff (deleted)").unwrap();
+        assert_eq!(memfd, FDTarget::MemFD("bad\u{FFFD} (deleted)".to_string()));
+
+        let path = FDTarget::from_bytes(b"/tmp/\xff/file").unwrap();
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            assert_eq!(
+                path,
+                FDTarget::Path(PathBuf::from(OsString::from_vec(b"/tmp/\xff/file".to_vec())))
+            );
+        }
+        #[cfg(not(unix))]
+        assert_eq!(path, FDTarget::Path(PathBuf::from("/tmp/\u{FFFD}/file")));
     }
 }

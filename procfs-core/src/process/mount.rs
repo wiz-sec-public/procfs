@@ -58,10 +58,14 @@ impl MountInfos {
 
 impl crate::FromBufRead for MountInfos {
     fn from_buf_read<R: BufRead>(r: R) -> ProcResult<Self> {
-        let lines = r.lines();
         let mut vec = Vec::new();
-        for line in lines {
-            vec.push(MountInfo::from_line(&line?)?);
+        for line in r.split(b'\n') {
+            let mut line = line?;
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line);
+            vec.push(MountInfo::from_line(&line)?);
         }
 
         Ok(MountInfos(vec))
@@ -670,5 +674,18 @@ device tmpfs mounted on /run/user/0 with fstype tmpfs
         assert_eq!(stats[0].mount_point, PathBuf::from("/"));
         assert_eq!(stats[0].fs, "tmpfs");
         assert_eq!(stats[0].statistics, None);
+    }
+
+    #[test]
+    fn test_mountinfo_non_utf8() {
+        let raw = b"22 1 0:21 / /tmp/\xff rw,relatime shared:1 - tmpfs tmpfs rw\n23 1 0:22 / / rw,relatime shared:2 - overlay overlay rw,upperdir=/var/lib/overlay/diff\n";
+        let MountInfos(infos) = FromRead::from_read(&raw[..]).unwrap();
+        assert_eq!(infos.len(), 2);
+        assert_eq!(infos[0].mount_point, PathBuf::from("/tmp/\u{FFFD}"));
+        assert_eq!(infos[1].mount_point, PathBuf::from("/"));
+        assert_eq!(
+            infos[1].super_options.get("upperdir"),
+            Some(&Some("/var/lib/overlay/diff".to_string()))
+        );
     }
 }

@@ -77,10 +77,9 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::read_link;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 mod namespaces;
 
@@ -138,7 +137,7 @@ impl FDInfo {
         Ok(Self {
             fd: raw_fd,
             mode: ((md.mode() as RawMode) & Mode::RWXU.bits()) as u16,
-            target: expect!(FDTarget::from_str(expect!(link_os.to_str()))),
+            target: FDTarget::from_bytes(link_os.as_bytes())?,
         })
     }
 
@@ -164,8 +163,7 @@ impl FDInfo {
         let md =
             rustix::fs::statat(&file, "", AtFlags::SYMLINK_NOFOLLOW | AtFlags::EMPTY_PATH).map_err(io::Error::from)?;
 
-        let link_os = link.to_string_lossy();
-        let target = FDTarget::from_str(link_os.as_ref())?;
+        let target = FDTarget::from_bytes(link.as_bytes())?;
         Ok(FDInfo {
             fd,
             mode: (md.st_mode & Mode::RWXU.bits()) as u16,
@@ -271,6 +269,14 @@ fn parse_cmdline(buf: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// Splits the contents of a `cmdline` file into raw `OsString` arguments, skipping the empty ones.
+fn parse_cmdline_os(buf: &[u8]) -> Vec<OsString> {
+    buf.split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| OsString::from_vec(s.to_vec()))
+        .collect()
+}
+
 impl Process {
     /// Returns the complete command line for the process, unless the process is a zombie.
     ///
@@ -280,6 +286,17 @@ impl Process {
         let mut f = FileWrapper::open_at(&self.root, &self.fd, "cmdline")?;
         f.read_to_end(&mut buf)?;
         Ok(parse_cmdline(&buf))
+    }
+
+    /// Returns the complete command line for the process as raw `OsString` arguments,
+    /// preserving any non-UTF-8 bytes, unless the process is a zombie.
+    ///
+    /// Empty arguments are skipped.
+    pub fn cmdline_os(&self) -> ProcResult<Vec<OsString>> {
+        let mut buf = Vec::new();
+        let mut f = FileWrapper::open_at(&self.root, &self.fd, "cmdline")?;
+        f.read_to_end(&mut buf)?;
+        Ok(parse_cmdline_os(&buf))
     }
 
     /// Returns the process ID for this process, if the process was created from an ID. Otherwise

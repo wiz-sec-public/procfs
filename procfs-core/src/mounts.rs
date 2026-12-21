@@ -29,8 +29,12 @@ impl super::FromBufRead for Vec<MountEntry> {
     fn from_buf_read<R: BufRead>(r: R) -> ProcResult<Self> {
         let mut vec = Vec::new();
 
-        for line in r.lines() {
-            let line = expect!(line);
+        for line in r.split(b'\n') {
+            let mut line = expect!(line);
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line);
             let mut s = line.split(' '); // not using split_whitespace because we might have empty fields
 
             let fs_spec = unmangle_octal(expect!(s.next()));
@@ -113,4 +117,9 @@ Downloads /media/sf_downloads vboxsf rw,nodev,relatime,iocharset=utf8,uid=0,gid=
     assert_eq!(mounts[0].fs_file, "/");
     assert_eq!(mounts[0].fs_vfstype, "tmpfs");
     assert!(mounts[0].fs_mntops.contains_key("ro"));
+
+    let raw = b"tmpfs /tmp/\xff tmpfs rw 0 0\n";
+    let mounts = Vec::<MountEntry>::from_buf_read(Cursor::new(&raw[..])).unwrap();
+    assert_eq!(mounts.len(), 1);
+    assert_eq!(mounts[0].fs_file, "/tmp/\u{FFFD}");
 }

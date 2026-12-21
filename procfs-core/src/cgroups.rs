@@ -89,8 +89,12 @@ impl crate::FromBufRead for ProcessCGroups {
     fn from_buf_read<R: BufRead>(reader: R) -> ProcResult<Self> {
         let mut vec = Vec::new();
 
-        for line in reader.lines() {
-            let line = line?;
+        for line in reader.split(b'\n') {
+            let mut line = line?;
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line);
             if line.starts_with('#') {
                 continue;
             }
@@ -130,5 +134,21 @@ impl<'a> IntoIterator for &'a ProcessCGroups {
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FromRead;
+
+    #[test]
+    fn test_process_cgroups_non_utf8() {
+        let raw = b"0::/user.slice/bad\xff.scope\n";
+        let ProcessCGroups(cgroups) = ProcessCGroups::from_read(&raw[..]).unwrap();
+        assert_eq!(cgroups.len(), 1);
+        assert_eq!(cgroups[0].hierarchy, 0);
+        assert!(cgroups[0].controllers.is_empty());
+        assert_eq!(cgroups[0].pathname, "/user.slice/bad\u{FFFD}.scope");
     }
 }
